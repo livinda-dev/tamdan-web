@@ -20,8 +20,8 @@ async function handlePost(req: NextRequest, _claims: JwtClaims): Promise<Respons
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
 
     const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
+      (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL)!,
+      (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)!
     );
 
     // Store the token in the telegram_tokens table

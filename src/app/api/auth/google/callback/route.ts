@@ -118,15 +118,21 @@ export async function GET(req: NextRequest) {
   if (!isEmailChangeFlow) {
     try {
       const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-      const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+      const supabaseKey =
+        process.env.SUPABASE_SECRET_KEY ||
+        process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+        process.env.SUPABASE_PUBLISHABLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+        process.env.SUPABASE_ANON_KEY;
 
       if (!supabaseUrl || !supabaseKey) {
         console.warn("[OAuth Callback] Missing Supabase env vars; skipping persistence.");
       } else if (!googleUser) {
         console.warn("[OAuth Callback] Missing googleUser profile; skipping persistence.");
       } else {
-        if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
-          console.warn("[OAuth Callback] Using anon key for writes — ensure RLS allows insert into public.user or set SUPABASE_SERVICE_ROLE_KEY on server.");
+        if (!process.env.SUPABASE_SECRET_KEY && !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+          console.warn("[OAuth Callback] Using publishable/anon key for writes — ensure RLS allows insert into public.users or set SUPABASE_SECRET_KEY on server.");
         }
 
         const supabase = createSupabaseClient(supabaseUrl, supabaseKey, {
