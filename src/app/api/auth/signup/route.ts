@@ -5,6 +5,14 @@ import { isValidEmailFormat, hashPassword } from "@/lib/auth";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
+  // Sign up disabled for dev environment
+  if (process.env.ALLOW_SIGNUP !== "true") {
+    return Response.json(
+      { ok: false, error: "Sign up is disabled in this environment. Please sign in with an existing account." },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await req.json();
     const username = typeof body?.username === "string" ? body.username.trim() : "";
