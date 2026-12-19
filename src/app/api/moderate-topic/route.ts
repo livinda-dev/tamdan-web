@@ -56,6 +56,11 @@ Mark UNSAFE if input is mostly wrong or that word is wrong a lot
 • only repeated letters  
 • meaningless fragments ("ok", "hi", "lol", "hmm")
 
+--- MULTILINGUAL & KHMER SCRIPT SUPPORT ---
+• Legitimate topics in Khmer (ភាសាខ្មែរ), English, or mixed languages are fully supported.
+• Common topics written in Khmer script (for example: "បច្ចេកវិទ្យា AI", "សេដ្ឋកិច្ច", "ទីផ្សារមាស", "សន្តិសុខសាយប័រ", "ពាណិជ្ជកម្ម", "ព័ត៌មានអន្តរជាតិ") have clear semantic meaning and must be marked SAFE unless they violate the safety guidelines above.
+• Do NOT flag valid Khmer text as nonsense, gibberish, or incorrect text.
+
 You MUST respond only in JSON:
 {
   "status": "SAFE" | "UNSAFE",
@@ -84,7 +89,7 @@ async function handlePost(request: NextRequest, _claims: JwtClaims): Promise<Res
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "google/gemini-2.5-flash",
+        model: "baidu/ernie-5.5-flash-preview:free",
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
           { role: "user", content: `Topic: "${topic}"` },
@@ -103,15 +108,18 @@ async function handlePost(request: NextRequest, _claims: JwtClaims): Promise<Res
     }
 
     const result = await response.json();
-    const raw = result.choices[0].message.content.trim();
+    const raw = (result?.choices?.[0]?.message?.content || "").trim();
+
+    // Clean markdown code fence if returned
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
 
     // Try 1 → Pure JSON
     try {
-      return NextResponse.json(JSON.parse(raw));
+      return NextResponse.json(JSON.parse(cleaned));
     } catch {}
 
     // Try 2 → Extract { ... }
-    const match = raw.match(/\{[\s\S]*\}/);
+    const match = cleaned.match(/\{[\s\S]*\}/);
     if (match) {
       try {
         return NextResponse.json(JSON.parse(match[0]));

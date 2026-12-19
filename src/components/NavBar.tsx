@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import React, { useEffect, useState, useRef } from "react";
 import GoogleSignInModal from "@/components/googleButton";
+import Alert from "@/components/alert";
+import TelegramConnectModal from "@/components/TelegramConnectModal";
 
 function decodeJwtPayload<T = unknown>(jwt?: string): T | null {
   if (!jwt) return null;
@@ -28,6 +30,7 @@ export default function NavBar() {
   const [logoUrl, setLogoUrl] = useState<string>("/image/LogoTamdan.png");
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -35,9 +38,18 @@ export default function NavBar() {
   const [userChatId, setUserChatId] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [userPhoneNumber, setUserPhoneNumber] = useState<string | null>(null);
+  const [isTelegramModalOpen, setIsTelegramModalOpen] = useState(false);
+  const [telegramModalToken, setTelegramModalToken] = useState<string | null>(null);
+  const [alertConfig, setAlertConfig] = useState<{
+    text: string;
+    status: "error" | "success" | "info" | "warning";
+    actionText?: string;
+    onAction?: () => void;
+  } | null>(null);
   // Must use NEXT_PUBLIC_ prefix so the value is available in the browser bundle
   const telegramBotUsername = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME;
   const handleOpenGoogle = () => {
+    setAuthError(null);
     setIsGoogleModalOpen(true);
   };
 
@@ -51,7 +63,7 @@ export default function NavBar() {
       localStorage.removeItem("username");
       localStorage.removeItem("user");
       localStorage.removeItem("phone_number");
-    } catch {}
+    } catch { }
     setIsLoggedIn(false);
     router.replace("/");
   };
@@ -74,6 +86,20 @@ export default function NavBar() {
     return () => {
       isMounted = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const err = params.get("auth_error");
+      if (err) {
+        setAuthError(decodeURIComponent(err));
+        setIsGoogleModalOpen(true);
+        // Clean up URL parameter without page reload
+        const newUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, newUrl);
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -132,7 +158,7 @@ export default function NavBar() {
           );
           setUserEmail(claims?.email ?? null);
           setUserName(claims?.name ?? null);
-        } catch {}
+        } catch { }
       }
     }
 
@@ -141,19 +167,37 @@ export default function NavBar() {
 
   const handleTelegramConnect = async () => {
     if (!userEmail) {
-      alert("Please sign in first.");
+      setAlertConfig({
+        text: "Please sign in first before connecting your Telegram account.",
+        status: "info",
+        actionText: "Sign In",
+        onAction: () => handleOpenGoogle(),
+      });
+      setIsDropdownOpen(false);
       return;
     }
 
     if (!userPhoneNumber) {
-      alert("Please add a phone number in your profile before connecting Telegram.");
+      setAlertConfig({
+        text: "Please add a phone number in your profile before connecting Telegram.",
+        status: "warning",
+        actionText: "Go to Profile",
+        onAction: () => router.push("/profile"),
+      });
+      setIsDropdownOpen(false);
       return;
     }
 
     try {
       const sessionRaw = localStorage.getItem("session");
       if (!sessionRaw) {
-        alert("Session expired. Please log in again.");
+        setAlertConfig({
+          text: "Your session has expired. Please log in again.",
+          status: "warning",
+          actionText: "Sign In",
+          onAction: () => handleOpenGoogle(),
+        });
+        setIsDropdownOpen(false);
         return;
       }
 
@@ -161,7 +205,13 @@ export default function NavBar() {
       const idToken = parsed.id_token;
 
       if (!idToken) {
-        alert("Session expired. Please log in again.");
+        setAlertConfig({
+          text: "Your session has expired. Please log in again.",
+          status: "warning",
+          actionText: "Sign In",
+          onAction: () => handleOpenGoogle(),
+        });
+        setIsDropdownOpen(false);
         return;
       }
 
@@ -179,15 +229,24 @@ export default function NavBar() {
       const json = await res.json();
 
       if (json.ok && json.token) {
-        // NEXT_PUBLIC_TELEGRAM_BOT_USERNAME must be set in .env.local
-        window.open(`https://t.me/livindabot?start=${json.token}`, "_blank");
+        setTelegramModalToken(json.token);
+        setIsTelegramModalOpen(true);
         setIsDropdownOpen(false);
       } else {
-        alert("Failed to generate connection link. Please try again.");
+        const isPhoneErr = json.error?.toLowerCase()?.includes("phone number");
+        setAlertConfig({
+          text: json.error || "Failed to generate connection link. Please try again.",
+          status: isPhoneErr ? "warning" : "error",
+          actionText: isPhoneErr ? "Go to Profile" : undefined,
+          onAction: isPhoneErr ? () => router.push("/profile") : undefined,
+        });
       }
     } catch (error) {
       console.error("Telegram connect error:", error);
-      alert("Failed to connect. Please try again.");
+      setAlertConfig({
+        text: "Failed to connect to Telegram. Please try again.",
+        status: "error",
+      });
     }
   };
 
@@ -207,8 +266,7 @@ export default function NavBar() {
   }, [dropdownRef]);
 
   const linkClass = (path: string) =>
-    `px-2 md:px-3 py-2 text-xs md:text-sm font-medium ${
-      pathname === path ? " underline text-color" : "text-color"
+    `px-2 md:px-3 py-2 text-xs md:text-sm font-medium ${pathname === path ? " underline text-color" : "text-color"
     }`;
 
   return (
@@ -386,24 +444,24 @@ export default function NavBar() {
                 {
                   userChatId ? (
                     <button
-                  onClick={() => {
-                    handleTelegramConnect();
-                    setIsMobileMenuOpen(false);
-                  }}
-                  className="block w-full text-left px-3 py-2 rounded-md text-sm font-medium text-color"
-                >
-                  Go to Telegram Bot
-                </button>
-                  ):(
+                      onClick={() => {
+                        handleTelegramConnect();
+                        setIsMobileMenuOpen(false);
+                      }}
+                      className="block w-full text-left px-3 py-2 rounded-md text-sm font-medium text-color"
+                    >
+                      Go to Telegram Bot
+                    </button>
+                  ) : (
                     <button
-                  onClick={() => {
-                    handleTelegramConnect();
-                    setIsMobileMenuOpen(false);
-                  }}
-                  className="block w-full text-left px-3 py-2 rounded-md text-sm font-medium text-color"
-                >
-                  Connect Telegram
-                </button>
+                      onClick={() => {
+                        handleTelegramConnect();
+                        setIsMobileMenuOpen(false);
+                      }}
+                      className="block w-full text-left px-3 py-2 rounded-md text-sm font-medium text-color"
+                    >
+                      Connect Telegram
+                    </button>
                   )
                 }
                 <button
@@ -434,7 +492,47 @@ export default function NavBar() {
       </div>
       <GoogleSignInModal
         isOpen={isGoogleModalOpen}
-        onClose={() => setIsGoogleModalOpen(false)}
+        onClose={() => {
+          setIsGoogleModalOpen(false);
+          setAuthError(null);
+        }}
+        initialError={authError}
+      />
+
+      {/* Telegram Connection Modal (QR Code & Direct Link) */}
+      <TelegramConnectModal
+        isOpen={isTelegramModalOpen}
+        onClose={() => setIsTelegramModalOpen(false)}
+        token={telegramModalToken}
+        onSuccess={() => {
+          // Re-fetch profile to update chat_id in navbar
+          const raw = localStorage.getItem("session");
+          if (raw) {
+            const session = JSON.parse(raw);
+            if (session.id_token) {
+              fetch("/api/profile", {
+                headers: { Authorization: `Bearer ${session.id_token}` },
+              })
+                .then((r) => r.json())
+                .then((d) => {
+                  if (d.ok && d.user?.chat_id) {
+                    setUserChatId(d.user.chat_id);
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }}
+      />
+
+      {/* Styled In-App Alert Box */}
+      <Alert
+        isOpen={!!alertConfig}
+        text={alertConfig?.text || ""}
+        status={alertConfig?.status || "info"}
+        actionText={alertConfig?.actionText}
+        onAction={alertConfig?.onAction}
+        onClose={() => setAlertConfig(null)}
       />
     </nav>
   );
