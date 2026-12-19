@@ -138,20 +138,28 @@ export async function POST(req: NextRequest) {
     }
 
     // 2.1 Sync into Supabase Auth (auth.users) so user appears in Supabase dashboard
+    let emailSent = false;
+    let authWarning: string | null = null;
+
     if (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY) {
       try {
-        await supabase.auth.admin.createUser({
+        const { error: authCreateErr } = await supabase.auth.admin.createUser({
           email,
           password,
           email_confirm: true,
           user_metadata: { username, phone_number },
         });
+
+        if (authCreateErr) {
+          console.warn("[SignUp] Supabase auth user creation warning:", authCreateErr.message);
+          authWarning = authCreateErr.message;
+        } else {
+          emailSent = true;
+        }
       } catch (authCreateErr) {
-        console.warn("[SignUp] Supabase auth user creation warning:", authCreateErr);
+        console.warn("[SignUp] Supabase auth creation exception:", authCreateErr);
+        authWarning = authCreateErr instanceof Error ? authCreateErr.message : "Unknown auth error";
       }
-    } catch (authCreateErr) {
-      console.warn("[SignUp] Supabase auth creation exception:", authCreateErr);
-      authWarning = authCreateErr instanceof Error ? authCreateErr.message : "Unknown auth error";
     }
 
     return Response.json({
