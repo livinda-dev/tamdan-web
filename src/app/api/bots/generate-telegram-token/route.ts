@@ -12,8 +12,8 @@ async function handlePost(req: NextRequest, _claims: JwtClaims): Promise<Respons
       typeof body?.phone_number === "string" ? body.phone_number.trim() : undefined;
 
     const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
+      (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL)!,
+      (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)!
     );
 
     if (!phone_number && _claims.email) {

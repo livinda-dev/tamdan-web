@@ -133,6 +133,7 @@ const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialError }) 
         email: trimmedEmail,
         options: {
           emailRedirectTo: `${origin}/auth/callback`,
+          shouldCreateUser: false,
         },
       });
 
@@ -417,43 +418,7 @@ const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, initialError }) 
               </div>
             )}
 
-            {/* Tab Switcher (only for signin/signup) */}
-            {(mode === "signin" || mode === "signup") && (
-              <div className="flex border-b border-gray-200 bg-gray-50">
-                <button
-                  type="button"
-                  className={`flex-1 py-3 text-sm font-semibold transition-colors cursor-pointer ${
-                    mode === "signin"
-                      ? "bg-white text-[#00355A] border-b-2 border-[#00355A]"
-                      : "text-gray-500 hover:text-[#00355A]"
-                  }`}
-                  onClick={() => {
-                    setMode("signin");
-                    setGeneralError(null);
-                    setEmailError(null);
-                    setSuccessMessage(null);
-                  }}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  className={`flex-1 py-3 text-sm font-semibold transition-colors cursor-pointer ${
-                    mode === "signup"
-                      ? "bg-white text-[#00355A] border-b-2 border-[#00355A]"
-                      : "text-gray-500 hover:text-[#00355A]"
-                  }`}
-                  onClick={() => {
-                    setMode("signup");
-                    setGeneralError(null);
-                    setEmailError(null);
-                    setSuccessMessage(null);
-                  }}
-                >
-                  Sign Up
-                </button>
-              </div>
-            )}
+            {/* Sign In Only (Sign Up disabled for dev environment) */}
 
             {/* Reset Password Form */}
             {mode === "forgot_password" && (

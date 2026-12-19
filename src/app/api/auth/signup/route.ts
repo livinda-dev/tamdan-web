@@ -5,6 +5,14 @@ import { isValidEmailFormat, hashPassword } from "@/lib/auth";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
+  // Sign up disabled for dev environment
+  if (process.env.ALLOW_SIGNUP !== "true") {
+    return Response.json(
+      { ok: false, error: "Sign up is disabled in this environment. Please sign in with an existing account." },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await req.json();
     const username = typeof body?.username === "string" ? body.username.trim() : "";
@@ -36,7 +44,10 @@ export async function POST(req: NextRequest) {
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
     const supabaseKey =
+      process.env.SUPABASE_SECRET_KEY ||
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
       process.env.SUPABASE_ANON_KEY;
 
@@ -126,66 +137,29 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Trigger email confirmation using Supabase Auth
-    const siteUrl = req.nextUrl.origin || process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+    // 2.1 Sync into Supabase Auth (auth.users) so user appears in Supabase dashboard
     let emailSent = false;
     let authWarning: string | null = null;
 
-    try {
-      const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || supabaseKey;
-      const authClient = createClient(supabaseUrl, anonKey, {
-        auth: { persistSession: false },
-      });
+    if (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const { error: authCreateErr } = await supabase.auth.admin.createUser({
+          email,
+          password,
+          email_confirm: true,
+          user_metadata: { username, phone_number },
+        });
 
-      const { data: authData, error: authErr } = await authClient.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: `${siteUrl}/auth/callback`,
-          data: {
-            username,
-            phone_number,
-            role: "user",
-          },
-        },
-      });
-
-      if (authErr) {
-        console.error("[SignUp] Supabase auth.signUp error:", authErr.message);
-        authWarning = authErr.message;
-        // Rollback inserted user from public.users so they aren't trapped in unverified limbo
-        await supabase.from("users").delete().eq("email", email);
-        return Response.json(
-          {
-            ok: false,
-            error: `Failed to send verification email: ${authErr.message}. (If you tested recently, you may have hit the Supabase 3 emails/hour rate limit or check Supabase Auth Logs).`,
-          },
-          { status: 400 }
-        );
-      } else {
-        // If user already existed in auth.users, Supabase returns identities: [] and does not send an email
-        if (authData?.user?.identities && authData.user.identities.length === 0) {
-          console.log("[SignUp] User already existed in auth.users, triggering resend...");
-          const { error: resendErr } = await authClient.auth.resend({
-            type: "signup",
-            email,
-            options: {
-              emailRedirectTo: `${siteUrl}/auth/callback`,
-            },
-          });
-          if (resendErr) {
-            console.warn("[SignUp] Resend warning:", resendErr.message);
-            authWarning = resendErr.message;
-          } else {
-            emailSent = true;
-          }
+        if (authCreateErr) {
+          console.warn("[SignUp] Supabase auth user creation warning:", authCreateErr.message);
+          authWarning = authCreateErr.message;
         } else {
           emailSent = true;
         }
+      } catch (authCreateErr) {
+        console.warn("[SignUp] Supabase auth creation exception:", authCreateErr);
+        authWarning = authCreateErr instanceof Error ? authCreateErr.message : "Unknown auth error";
       }
-    } catch (authCreateErr) {
-      console.warn("[SignUp] Supabase auth creation exception:", authCreateErr);
-      authWarning = authCreateErr instanceof Error ? authCreateErr.message : "Unknown auth error";
     }
 
     return Response.json({
