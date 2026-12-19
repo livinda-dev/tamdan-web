@@ -1,3 +1,9 @@
+const TELEGRAM_BOT_USERNAME = (
+  process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || "TamdanNews_bot"
+)
+  .trim()
+  .replace(/^@/, "");
+
 export const faqData = [
   {
     question: "What is TAMDAN?",
@@ -9,7 +15,7 @@ export const faqData = [
   },
   {
     question: "How and when will I receive my personalized news digest?",
-    answer: "Your daily news edition is prepared and delivered every morning at 7:00 AM. You can receive it directly via Telegram through our official bot (@TamdanNews_bot), check it in your email, or browse it anytime on our website under the Edition tab."
+    answer: `Your daily news edition is prepared and delivered every morning at 7:00 AM. You can receive it directly via Telegram through our official bot (@${TELEGRAM_BOT_USERNAME}), check it in your email, or browse it anytime on our website under the Edition tab.`
   },
   {
     question: "How do I choose or update my topics of interest?",
