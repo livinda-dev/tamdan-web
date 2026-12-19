@@ -223,7 +223,9 @@ export default function NoAuthLandingPage() {
                   </p>
                 </div>
                 <div className="pt-1 flex items-center text-xs font-semibold text-[#0088cc] gap-1">
-                  <span>Connect with @TamdanNews_bot</span>
+                  <span>
+                    Connect with @{(process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || "TamdanNews_bot").trim().replace(/^@/, "")}
+                  </span>
                   <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
                 </div>
               </div>

@@ -503,6 +503,7 @@ export default function NavBar() {
       <TelegramConnectModal
         isOpen={isTelegramModalOpen}
         onClose={() => setIsTelegramModalOpen(false)}
+        botUsername={telegramBotUsername}
         token={telegramModalToken}
         onSuccess={() => {
           // Re-fetch profile to update chat_id in navbar

@@ -15,18 +15,26 @@ interface TelegramConnectModalProps {
 export default function TelegramConnectModal({
   isOpen,
   onClose,
-  botUsername = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME || "TamdanNews_bot",
+  botUsername,
   token,
   onSuccess,
 }: TelegramConnectModalProps) {
+  const resolvedBotUsername = (
+    botUsername ||
+    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ||
+    "TamdanNews_bot"
+  )
+    .trim()
+    .replace(/^@/, "");
+
   const [activeTab, setActiveTab] = useState<"qr" | "direct">("qr");
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [connected, setConnected] = useState(false);
 
   const telegramLink = token
-    ? `https://t.me/${botUsername}?start=${token}`
-    : `https://t.me/${botUsername}`;
+    ? `https://t.me/${resolvedBotUsername}?start=${token}`
+    : `https://t.me/${resolvedBotUsername}`;
 
   // Generate QR code data URL whenever the telegramLink changes
   useEffect(() => {
@@ -128,7 +136,7 @@ export default function TelegramConnectModal({
 
           <h3 className="text-xl font-bold tracking-tight">Connect with Telegram</h3>
           <p className="text-xs text-blue-100 mt-1 max-w-xs mx-auto">
-            Choose your preferred way to connect to <span className="font-semibold text-white">@{botUsername}</span>
+            Choose your preferred way to connect to <span className="font-semibold text-white">@{resolvedBotUsername}</span>
           </p>
         </div>
 
