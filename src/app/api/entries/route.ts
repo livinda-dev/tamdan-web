@@ -91,7 +91,10 @@ async function handlePost(req: NextRequest, claims: JwtClaims): Promise<Response
   try {
     const body = await req.json().catch(() => null as unknown);
     const content = Array.isArray(body?.content)
-      ? body.content.join("\\n")
+      ? body.content
+          .map((item: unknown) => String(item ?? "").trim())
+          .filter((item: string) => item.length > 0)
+          .join("\n")
       : (body?.content ?? "").toString().trim();
 
     if (!content) {
@@ -167,7 +170,7 @@ async function handlePost(req: NextRequest, claims: JwtClaims): Promise<Response
     // 2. Server-side enforcement of the per-user topic limit
     const topicLimit: number = userRow.topic_limit ?? 5;
     const topicCount = content
-      .split("\\n")
+      .split(/\r?\n/)
       .filter((t: string) => t.trim() !== "").length;
 
     if (topicCount > topicLimit) {
@@ -236,10 +239,8 @@ async function handlePost(req: NextRequest, claims: JwtClaims): Promise<Response
     }
 
     // 3. Trigger n8n Webhook ONLY on first-time topic submission
-    const authHeader = req.headers.get("authorization") || "";
-    const n8nWebhookUrl =
-      process.env.N8N_WEBHOOK_URL ||
-      "https://n8n.tamdan.online/webhook/922f2179-c4b3-45f2-bc82-839447024457";
+    const n8nWebhookUrl = process.env.N8N_WEBHOOK_URL;
+    const n8nWebhookSecret = process.env.N8N_WEBHOOK_SECRET;
 
     const topicRecordId = data?.[0]?.id || existingTitle?.id || null;
 
@@ -256,7 +257,7 @@ async function handlePost(req: NextRequest, claims: JwtClaims): Promise<Response
             headers: {
               "Content-Type": "application/json",
               "User-Agent": "Tamdan-Web/1.0",
-              ...(authHeader ? { Authorization: authHeader } : {}),
+              ...(n8nWebhookSecret ? { "X-N8N-Webhook-Secret": n8nWebhookSecret } : {}),
             },
             body: JSON.stringify(n8nPayload),
           });

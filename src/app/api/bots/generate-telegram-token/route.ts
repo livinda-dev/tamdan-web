@@ -4,29 +4,45 @@ import { createClient } from "@supabase/supabase-js";
 import { withAuth, JwtClaims } from "@/lib/middleware";
 import crypto from "crypto";
 
-async function handlePost(req: NextRequest, _claims: JwtClaims): Promise<Response> {
+export const runtime = "nodejs";
+
+async function handlePost(_req: NextRequest, claims: JwtClaims): Promise<Response> {
   try {
-    // phone_number comes from the request body or database
-    const body = await req.json().catch(() => null);
-    let phone_number: string | undefined =
-      typeof body?.phone_number === "string" ? body.phone_number.trim() : undefined;
-
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-
-    if (!phone_number && _claims.email) {
-      const { data: user } = await supabase
-        .from("users")
-        .select("phone_number")
-        .eq("email", _claims.email)
-        .maybeSingle();
-      if (user?.phone_number) {
-        phone_number = user.phone_number;
-      }
+    if (!claims.email) {
+      return Response.json(
+        { ok: false, error: "Email not present in token" },
+        { status: 401 }
+      );
     }
 
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    if (!supabaseUrl || !supabaseKey) {
+      return Response.json(
+        { ok: false, error: "Server database configuration missing" },
+        { status: 500 }
+      );
+    }
+
+    const supabase = createClient(supabaseUrl, supabaseKey, {
+      auth: { persistSession: false },
+    });
+
+    // Always retrieve phone_number strictly from the authenticated user's DB record
+    // Never trust client-supplied phone_number (prevents IDOR)
+    const { data: user, error: userErr } = await supabase
+      .from("users")
+      .select("phone_number")
+      .eq("email", claims.email)
+      .maybeSingle();
+
+    if (userErr) {
+      console.error("Failed to fetch user phone_number:", userErr.message);
+      return Response.json({ error: "Failed to verify user profile" }, { status: 500 });
+    }
+
+    const phone_number = user?.phone_number?.trim();
     if (!phone_number) {
       return Response.json(
         { error: "Please add a phone number in your profile before connecting Telegram." },
@@ -36,7 +52,7 @@ async function handlePost(req: NextRequest, _claims: JwtClaims): Promise<Respons
 
     // Generate a unique one-time token (valid for 15 minutes)
     const token = crypto.randomBytes(32).toString("hex");
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     // Store the token in the telegram_tokens table
     const { error: insertError } = await supabase.from("telegram_tokens").insert({

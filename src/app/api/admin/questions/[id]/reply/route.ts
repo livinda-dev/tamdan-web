@@ -2,17 +2,45 @@
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { sendTelegramMessage } from "@/lib/telegram";
+import { withAuth, isActiveAdmin, JwtClaims } from "@/lib/middleware";
 
 export const runtime = "nodejs";
 
-function getCorsHeaders(req: NextRequest) {
-  const origin = req.headers.get("origin") || "*";
-  return {
-    "Access-Control-Allow-Origin": origin,
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  if (siteUrl) {
+    try {
+      origins.add(new URL(siteUrl).origin);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const extra = process.env.ALLOWED_ORIGINS || "";
+  for (const item of extra.split(",")) {
+    const trimmed = item.trim();
+    if (trimmed) origins.add(trimmed);
+  }
+  origins.add("https://tamdan.online");
+  if (process.env.NODE_ENV !== "production") {
+    origins.add("http://localhost:3000");
+  }
+  return origins;
+}
+
+function getCorsHeaders(req: NextRequest): Record<string, string> {
+  const origin = req.headers.get("origin");
+  const allowed = getAllowedOrigins();
+  const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, x-client-info, apikey",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
   };
+  if (origin && allowed.has(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
 }
 
 export async function OPTIONS(req: NextRequest) {
@@ -42,16 +70,29 @@ function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-export async function POST(
+async function handlePost(
   req: NextRequest,
+  claims: JwtClaims,
   { params }: { params: Promise<{ id: string }> }
-) {
+): Promise<Response> {
   const cors = getCorsHeaders(req);
 
   try {
+    const supabase = getSupabase();
+
+    // Verify caller is an active admin in public.admin
+    const adminOk = await isActiveAdmin(supabase, claims.email);
+    if (!adminOk) {
+      return Response.json(
+        { ok: false, error: "Forbidden: active admin access required" },
+        { status: 403, headers: cors }
+      );
+    }
+
     const { id } = await params;
     const questionId = Number(id);
 
@@ -74,10 +115,8 @@ export async function POST(
       answer,
       send_telegram = false,
       send_email = false,
-      answered_by = "Admin",
+      answered_by = claims.name || claims.email || "Admin",
     } = body;
-
-    const supabase = getSupabase();
 
     // 1. Fetch the question and owner user details
     const { data: questionRecord, error: qErr } = await supabase
@@ -101,7 +140,7 @@ export async function POST(
       .update({
         answer: answer.trim(),
         answered_at: now,
-        answered_by,
+        answered_by: typeof answered_by === "string" ? answered_by.trim() : "Admin",
         status: "answered",
       })
       .eq("id", questionId)
@@ -115,7 +154,15 @@ export async function POST(
       );
     }
 
-    const user = (questionRecord as any).users;
+    const user = (questionRecord as unknown as {
+      users?: {
+        id: number;
+        username?: string;
+        email?: string;
+        chat_id?: string | null;
+        phone_number?: string | null;
+      };
+    }).users;
     let telegramSent = false;
     let telegramError: string | null = null;
     let emailSent = false;
@@ -234,4 +281,13 @@ export async function POST(
     console.error("[Reply API] Internal Error:", errorMsg);
     return Response.json({ ok: false, error: errorMsg }, { status: 500, headers: cors });
   }
+}
+
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  return withAuth((r: NextRequest, claims: JwtClaims) =>
+    handlePost(r, claims, context)
+  )(req);
 }

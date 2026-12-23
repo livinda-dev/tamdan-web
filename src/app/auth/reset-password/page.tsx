@@ -166,8 +166,8 @@ function ResetPasswordContent() {
     e.preventDefault();
     setErrorMessage(null);
 
-    if (password.length < 6) {
-      setErrorMessage("Password must be at least 6 characters long.");
+    if (password.length < 8) {
+      setErrorMessage("Password must be at least 8 characters long.");
       return;
     }
 
@@ -181,7 +181,17 @@ function ResetPasswordContent() {
     try {
       const supabase = getSupabaseBrowserClient();
 
-      // 1. Update in Supabase Auth
+      // 1. Obtain verified Supabase recovery session access token
+      const { data: sessionData } = await supabase.auth.getSession();
+      const recoveryAccessToken = sessionData?.session?.access_token;
+
+      if (!recoveryAccessToken) {
+        throw new Error(
+          "Your recovery session has expired. Please request a new password reset link."
+        );
+      }
+
+      // 2. Update password in Supabase Auth
       const { error: supaErr } = await supabase.auth.updateUser({
         password: password,
       });
@@ -190,22 +200,19 @@ function ResetPasswordContent() {
         console.warn("[ResetPassword] Supabase update warning:", supaErr.message);
       }
 
-      // 2. Update password in the Tamdan database users table and obtain session
+      // 3. Update password in the Tamdan database users table using the verified recovery token
       const targetEmail =
         userEmail ||
-        (await supabase.auth.getUser()).data.user?.email ||
-        localStorage.getItem("email") ||
+        sessionData.session?.user?.email ||
         "";
-
-      if (!targetEmail) {
-        throw new Error("Unable to determine user email for password reset.");
-      }
 
       const res = await fetch("/api/auth/reset-password", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${recoveryAccessToken}`,
+        },
         body: JSON.stringify({
-          email: targetEmail,
           password: password,
         }),
       });
@@ -334,11 +341,11 @@ function ResetPasswordContent() {
                   </div>
                   <input
                     type={showPassword ? "text" : "password"}
-                    placeholder="Enter at least 6 characters"
+                    placeholder="Enter at least 8 characters"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
-                    minLength={6}
+                    minLength={8}
                     className="w-full pl-10 pr-10 py-2.5 border border-gray-300 rounded-lg text-sm text-[#00355A] font-medium bg-white placeholder:text-[#00355A]/40 focus:outline-none focus:ring-2 focus:ring-[#00355A] focus:border-transparent transition"
                   />
                   <button
@@ -365,7 +372,7 @@ function ResetPasswordContent() {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     required
-                    minLength={6}
+                    minLength={8}
                     className="w-full pl-10 pr-10 py-2.5 border border-gray-300 rounded-lg text-sm text-[#00355A] font-medium bg-white placeholder:text-[#00355A]/40 focus:outline-none focus:ring-2 focus:ring-[#00355A] focus:border-transparent transition"
                   />
                   <button
@@ -388,7 +395,7 @@ function ResetPasswordContent() {
 
               <button
                 type="submit"
-                disabled={loading || password.length < 6 || password !== confirmPassword}
+                disabled={loading || password.length < 8 || password !== confirmPassword}
                 className="w-full mt-2 bg-[#00355A] text-white font-semibold py-2.5 rounded-lg text-sm sm:text-base hover:opacity-95 active:scale-[0.99] transition disabled:opacity-50 cursor-pointer shadow-sm flex items-center justify-center gap-2"
               >
                 {loading ? (

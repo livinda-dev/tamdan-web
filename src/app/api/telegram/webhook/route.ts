@@ -3,8 +3,10 @@ import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   sendTelegramMessage,
+  escapeTelegramHtml,
   SITE_URL,
 } from "@/lib/telegram";
+import { timingSafeStringEqual } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -27,13 +29,25 @@ function getSupabase() {
 export async function GET() {
   return Response.json({
     status: "ok",
-    message: "Telegram bot serverless webhook is active on Vercel",
+    message: "Telegram bot serverless webhook is active",
     timestamp: new Date().toISOString(),
   });
 }
 
 export async function POST(req: NextRequest) {
   try {
+    // Verify Telegram secret token header (fail closed)
+    const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (!expectedSecret) {
+      console.error("[Telegram Webhook] TELEGRAM_WEBHOOK_SECRET is not configured");
+      return Response.json({ status: "misconfigured" }, { status: 500 });
+    }
+
+    const receivedSecret = req.headers.get("x-telegram-bot-api-secret-token") || "";
+    if (!receivedSecret || !timingSafeStringEqual(receivedSecret, expectedSecret)) {
+      return Response.json({ status: "unauthorized" }, { status: 401 });
+    }
+
     const update = await req.json().catch(() => null);
     if (!update) {
       return Response.json({ status: "no body" }, { status: 400 });
@@ -51,162 +65,85 @@ export async function POST(req: NextRequest) {
     const supabase = getSupabase();
 
     // ==========================================
-    // 1. Handle /start [token_or_phone]
+    // 1. Handle /start [one_time_token]
     // ==========================================
     if (cmdLower.startsWith("/start")) {
       const parts = rawText.split(/\s+/, 2);
 
       if (parts.length === 2) {
-        const tokenOrPhone = parts[1].trim();
+        const token = parts[1].trim();
 
-        // Case A: Token-based linking (generated from website)
-        if (tokenOrPhone.length === 64) {
-          try {
-            // Look up the token
-            const { data: tokenData, error: tokenErr } = await supabase
-              .from("telegram_tokens")
-              .select("*")
-              .eq("token", tokenOrPhone)
-              .maybeSingle();
-
-            if (tokenErr || !tokenData) {
-              await sendTelegramMessage(
-                chatId,
-                "❌ <b>Invalid Connection Link</b>\n\n" +
-                "This link was not found. Please click <b>Connect Telegram</b> on the website to generate a fresh link.",
-                { parse_mode: "HTML" }
-              );
-              return Response.json({ status: "invalid_token" });
-            }
-
-            // Check if already used
-            if (tokenData.used) {
-              await sendTelegramMessage(
-                chatId,
-                "⚠️ <b>Link Already Used</b>\n\n" +
-                "This link has already been used. Please click <b>Connect Telegram</b> on the website to generate a fresh link.",
-                { parse_mode: "HTML" }
-              );
-              return Response.json({ status: "token_already_used" });
-            }
-
-            // Check expiration
-            const expiresAt = new Date(tokenData.expires_at);
-            if (new Date() > expiresAt) {
-              await sendTelegramMessage(
-                chatId,
-                "⌛ <b>Link Expired</b>\n\n" +
-                "This connection link has expired (links are valid for 15 minutes). Please generate a fresh link from the website.",
-                { parse_mode: "HTML" }
-              );
-              return Response.json({ status: "token_expired" });
-            }
-
-            const phoneNumber = tokenData.phone_number;
-
-            // Verify that this phone number exists in the users table
-            const { data: targetUser } = await supabase
-              .from("users")
-              .select("id, phone_number, chat_id")
-              .eq("phone_number", phoneNumber)
-              .maybeSingle();
-
-            if (!targetUser) {
-              await sendTelegramMessage(
-                chatId,
-                `❌ <b>Wrong Phone Number</b>\n\n` +
-                `The phone number associated with this link (<b>${phoneNumber}</b>) is not registered in our database.\n\n` +
-                `Please check your Profile at <a href="${SITE_URL}/profile">${SITE_URL}/profile</a> to ensure your phone number is saved correctly.`,
-                { parse_mode: "HTML" }
-              );
-              return Response.json({ status: "phone_not_found" });
-            }
-
-            // Check if this Telegram account is already linked to a DIFFERENT phone number
-            const { data: existingUser } = await supabase
-              .from("users")
-              .select("id, phone_number, chat_id")
-              .eq("chat_id", String(chatId))
-              .maybeSingle();
-
-            if (existingUser && existingUser.phone_number !== phoneNumber) {
-              await sendTelegramMessage(
-                chatId,
-                `❌ <b>Wrong Phone Number / Account Mismatch</b>\n\n` +
-                `Your Telegram account is currently connected to <b>${existingUser.phone_number}</b>, but you are trying to link it to <b>${phoneNumber}</b>.\n\n` +
-                `• If you want to connect to <b>${phoneNumber}</b>, send <code>/unlink</code> first to disconnect this Telegram account, then click the link again.\n` +
-                `• Or make sure you are using the Telegram account registered with that phone number.`,
-                { parse_mode: "HTML" }
-              );
-              return Response.json({ status: "phone_mismatch" });
-            }
-
-            if (existingUser && existingUser.phone_number === phoneNumber) {
-              await sendTelegramMessage(
-                chatId,
-                `✅ <b>Already Connected!</b>\n\n` +
-                `Your Telegram account is already linked to <b>${phoneNumber}</b>.\n\n` +
-                `Daily news will be sent to you at 7:00 AM every day based on your selected topics.`,
-                { parse_mode: "HTML" }
-              );
-              return Response.json({ status: "already_linked" });
-            }
-
-            // Link chat_id to user in users table
-            const { error: updateErr } = await supabase
-              .from("users")
-              .update({ chat_id: String(chatId) })
-              .eq("phone_number", phoneNumber);
-
-            if (updateErr) {
-              console.error("[Telegram Webhook] Failed to update chat_id:", updateErr.message);
-              await sendTelegramMessage(chatId, "⚠️ Server error updating connection. Please try again.");
-              return Response.json({ status: "db_error" });
-            }
-
-            // Mark token as used
-            await supabase
-              .from("telegram_tokens")
-              .update({ used: true })
-              .eq("token", tokenOrPhone);
-
-            await sendTelegramMessage(
-              chatId,
-              `✅ <b>Successfully linked to ${phoneNumber}!</b>\n\n` +
-              `You will now receive your daily personalized news summaries here at 7:00 AM.\n\n` +
-              `Type <b>/topics</b> to view your active news topics.`,
-              { parse_mode: "HTML" }
-            );
-
-            return Response.json({ status: "linked_via_token" });
-          } catch (tokenException) {
-            console.error("[Telegram Webhook] Token verification exception:", tokenException);
-            await sendTelegramMessage(chatId, "⚠️ Server error. Please try again later.");
-            return Response.json({ status: "error" });
-          }
+        // Only allow verified 64-character hex one-time tokens generated from the website
+        if (!/^[a-f0-9]{64}$/i.test(token)) {
+          await sendTelegramMessage(
+            chatId,
+            `❌ <b>Invalid Connection Link</b>\n\n` +
+            `For your security, manual phone linking is disabled. Please sign in at <a href="${SITE_URL}">${SITE_URL}</a> and click <b>"Connect Telegram"</b> to generate a secure one-time link.`,
+            { parse_mode: "HTML" }
+          );
+          return Response.json({ status: "invalid_token_format" });
         }
 
-        // Case B: Fallback manual phone linking (/start 012345678)
-        const phoneNumber = tokenOrPhone;
         try {
-          const { data: userCheck } = await supabase
+          const { data: tokenData, error: tokenErr } = await supabase
+            .from("telegram_tokens")
+            .select("*")
+            .eq("token", token)
+            .maybeSingle();
+
+          if (tokenErr || !tokenData) {
+            await sendTelegramMessage(
+              chatId,
+              "❌ <b>Invalid Connection Link</b>\n\n" +
+              "This link was not found. Please click <b>Connect Telegram</b> on the website to generate a fresh link.",
+              { parse_mode: "HTML" }
+            );
+            return Response.json({ status: "invalid_token" });
+          }
+
+          if (tokenData.used) {
+            await sendTelegramMessage(
+              chatId,
+              "⚠️ <b>Link Already Used</b>\n\n" +
+              "This link has already been used. Please click <b>Connect Telegram</b> on the website to generate a fresh link.",
+              { parse_mode: "HTML" }
+            );
+            return Response.json({ status: "token_already_used" });
+          }
+
+          const expiresAt = new Date(tokenData.expires_at);
+          if (new Date() > expiresAt) {
+            await sendTelegramMessage(
+              chatId,
+              "⌛ <b>Link Expired</b>\n\n" +
+              "This connection link has expired (links are valid for 15 minutes). Please generate a fresh link from the website.",
+              { parse_mode: "HTML" }
+            );
+            return Response.json({ status: "token_expired" });
+          }
+
+          const phoneNumber = String(tokenData.phone_number || "");
+          const safePhone = escapeTelegramHtml(phoneNumber);
+
+          // Verify that this phone number exists in the users table
+          const { data: targetUser } = await supabase
             .from("users")
-            .select("id, phone_number")
+            .select("id, phone_number, chat_id")
             .eq("phone_number", phoneNumber)
             .maybeSingle();
 
-          if (!userCheck) {
+          if (!targetUser) {
             await sendTelegramMessage(
               chatId,
               `❌ <b>Wrong Phone Number</b>\n\n` +
-              `The phone number <b>${phoneNumber}</b> is not registered in our database.\n\n` +
-              `Please sign in first at:\n${SITE_URL}`,
+              `The phone number associated with this link (<b>${safePhone}</b>) is not registered in our database.\n\n` +
+              `Please check your Profile at <a href="${SITE_URL}/profile">${SITE_URL}/profile</a> to ensure your phone number is saved correctly.`,
               { parse_mode: "HTML" }
             );
             return Response.json({ status: "phone_not_found" });
           }
 
-          // Check if this Telegram account is already linked to another number
+          // Check if this Telegram account is already linked to a DIFFERENT phone number
           const { data: existingUser } = await supabase
             .from("users")
             .select("id, phone_number, chat_id")
@@ -214,27 +151,60 @@ export async function POST(req: NextRequest) {
             .maybeSingle();
 
           if (existingUser && existingUser.phone_number !== phoneNumber) {
+            const safeExistingPhone = escapeTelegramHtml(String(existingUser.phone_number || ""));
             await sendTelegramMessage(
               chatId,
               `❌ <b>Wrong Phone Number / Account Mismatch</b>\n\n` +
-              `Your Telegram account is currently connected to <b>${existingUser.phone_number}</b>, but you are trying to link it to <b>${phoneNumber}</b>.\n\n` +
-              `To link to <b>${phoneNumber}</b>, send <code>/unlink</code> first, then try again.`,
+              `Your Telegram account is currently connected to <b>${safeExistingPhone}</b>, but you are trying to link it to <b>${safePhone}</b>.\n\n` +
+              `• If you want to connect to <b>${safePhone}</b>, send <code>/unlink</code> first to disconnect this Telegram account, then click the link again.\n` +
+              `• Or make sure you are using the Telegram account registered with that phone number.`,
               { parse_mode: "HTML" }
             );
             return Response.json({ status: "phone_mismatch" });
           }
 
-          await supabase
+          if (existingUser && existingUser.phone_number === phoneNumber) {
+            await sendTelegramMessage(
+              chatId,
+              `✅ <b>Already Connected!</b>\n\n` +
+              `Your Telegram account is already linked to <b>${safePhone}</b>.\n\n` +
+              `Daily news will be sent to you at 7:00 AM every day based on your selected topics.`,
+              { parse_mode: "HTML" }
+            );
+            return Response.json({ status: "already_linked" });
+          }
+
+          // Link chat_id to user in users table
+          const { error: updateErr } = await supabase
             .from("users")
             .update({ chat_id: String(chatId) })
             .eq("phone_number", phoneNumber);
 
-          await sendTelegramMessage(chatId, "✅ <b>Linked successfully!</b>", { parse_mode: "HTML" });
-          return Response.json({ status: "linked" });
-        } catch (phoneErr) {
-          console.error("[Telegram Webhook] Phone link error:", phoneErr);
-          await sendTelegramMessage(chatId, "⚠️ Server error. Please try again.");
-          return Response.json({ status: "db_error" });
+          if (updateErr) {
+            console.error("[Telegram Webhook] Failed to update chat_id:", updateErr.message);
+            await sendTelegramMessage(chatId, "⚠️ Server error updating connection. Please try again.");
+            return Response.json({ status: "db_error" });
+          }
+
+          // Mark token as used
+          await supabase
+            .from("telegram_tokens")
+            .update({ used: true })
+            .eq("token", token);
+
+          await sendTelegramMessage(
+            chatId,
+            `✅ <b>Successfully linked to ${safePhone}!</b>\n\n` +
+            `You will now receive your daily personalized news summaries here at 7:00 AM.\n\n` +
+            `Type <b>/topics</b> to view your active news topics.`,
+            { parse_mode: "HTML" }
+          );
+
+          return Response.json({ status: "linked_via_token" });
+        } catch (tokenException) {
+          console.error("[Telegram Webhook] Token verification exception:", tokenException);
+          await sendTelegramMessage(chatId, "⚠️ Server error. Please try again later.");
+          return Response.json({ status: "error" });
         }
       }
 
@@ -247,10 +217,11 @@ export async function POST(req: NextRequest) {
           .maybeSingle();
 
         if (existingUser?.phone_number) {
+          const safePhone = escapeTelegramHtml(String(existingUser.phone_number));
           await sendTelegramMessage(
             chatId,
             `✅ You're already connected to TAMDAN!\n\n` +
-            `Linked phone number: <b>${existingUser.phone_number}</b>\n\n` +
+            `Linked phone number: <b>${safePhone}</b>\n\n` +
             `You'll receive news updates here automatically at 7:00 AM every day based on your selected topics.\n\n` +
             `Type <b>/topics</b> to view your topics, or <b>/unlink</b> to disconnect this account.`,
             { parse_mode: "HTML" }
@@ -267,8 +238,7 @@ export async function POST(req: NextRequest) {
         `👋 <b>Welcome to TAMDAN!</b>\n\n` +
         `To link your account:\n` +
         `1. Sign in at <a href="${SITE_URL}">${SITE_URL}</a>\n` +
-        `2. Click <b>"Connect Telegram"</b> on the website\n\n` +
-        `Or manually send: <code>/start your_phone_number</code>`,
+        `2. Click <b>"Connect Telegram"</b> on the website`,
         { parse_mode: "HTML" }
       );
       return Response.json({ status: "start_no_param" });
@@ -323,12 +293,14 @@ export async function POST(req: NextRequest) {
 
         const rawTopics = topicsData?.topic || "";
         const cleanedTopics = rawTopics
-          .split("\n")
+          .split(/\r?\n/)
           .map((line: string) => line.replace(/^[•\-]\s*/, "").trim())
           .filter((line: string) => line.length > 0);
 
         if (cleanedTopics.length > 0) {
-          const topicBullets = cleanedTopics.map((t: string) => `• <b>${t}</b>`).join("\n");
+          const topicBullets = cleanedTopics
+            .map((t: string) => `• <b>${escapeTelegramHtml(t)}</b>`)
+            .join("\n");
           await sendTelegramMessage(
             chatId,
             `📌 <b>Your Subscribed Topics:</b>\n\n` +
@@ -379,10 +351,11 @@ export async function POST(req: NextRequest) {
           .update({ chat_id: null })
           .eq("id", userToUnlink.id);
 
+        const safePhone = escapeTelegramHtml(String(userToUnlink.phone_number || ""));
         await sendTelegramMessage(
           chatId,
           `✅ <b>Unlinked successfully!</b>\n\n` +
-          `Your Telegram account has been disconnected from <b>${userToUnlink.phone_number}</b>.\n\n` +
+          `Your Telegram account has been disconnected from <b>${safePhone}</b>.\n\n` +
           `You can now connect this Telegram account to another phone number from the website: <a href="${SITE_URL}">${SITE_URL}</a>`,
           { parse_mode: "HTML" }
         );
@@ -395,11 +368,11 @@ export async function POST(req: NextRequest) {
     }
 
     // ==========================================
-    // 5. Default Echo
+    // 5. Default Echo (HTML-escaped)
     // ==========================================
     await sendTelegramMessage(
       chatId,
-      `You said: ${rawText}\n\n` +
+      `You said: ${escapeTelegramHtml(rawText)}\n\n` +
       `Type <b>/help</b> to see available commands or <b>/topics</b> to view your news interests.`,
       { parse_mode: "HTML" }
     );
