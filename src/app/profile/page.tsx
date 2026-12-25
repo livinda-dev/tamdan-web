@@ -144,7 +144,6 @@ export default function ProfilePage() {
         },
         body: JSON.stringify({
           new_email: trimmed,
-          original_email: user?.email,
         }),
       });
 
@@ -155,6 +154,9 @@ export default function ProfilePage() {
         return;
       }
 
+      if (json.session) {
+        localStorage.setItem("session", JSON.stringify(json.session));
+      }
       setUser((prev) => (prev ? { ...prev, email: trimmed } : null));
       setStatusMsg("Email updated successfully.");
       setShowChangeEmailPrompt(false);
@@ -249,9 +251,7 @@ export default function ProfilePage() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          phone_number: explicitPhone || user?.phone_number,
-        }),
+        body: JSON.stringify({}),
       });
 
       const json = await res.json();
@@ -321,7 +321,7 @@ export default function ProfilePage() {
           Authorization: `Bearer ${idToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ chat_id: null }),
+        body: JSON.stringify({ unlink_telegram: true }),
       });
       const json = await res.json();
       if (json.ok) {

@@ -60,15 +60,16 @@ export default function ChangeEmailPage() {
           return;
         }
 
-        // Get the ORIGINAL user's current email from the current session in localStorage
-        // (This is from before the email change attempt)
+        // Get the ORIGINAL user's current session token and email from localStorage
         const currentSessionStr = typeof window !== "undefined" ? localStorage.getItem("session") : null;
         let originalEmail = null;
+        let currentAuthToken: string | null = null;
         
         if (currentSessionStr) {
           try {
             const currentSession = JSON.parse(currentSessionStr);
-            const currentIdToken = currentSession.id_token;
+            const currentIdToken = currentSession.id_token || currentSession.access_token;
+            currentAuthToken = currentIdToken || null;
             if (currentIdToken) {
               const parts = currentIdToken.split(".");
               if (parts.length >= 2) {
@@ -115,7 +116,16 @@ export default function ChangeEmailPage() {
           return;
         }
 
-        // Auto-proceed with email change verification
+        if (!currentAuthToken) {
+          setStatusMsg("Your current session has expired. Please log in again.");
+          setStatusType("error");
+          setShowBackButton(true);
+          sessionStorage.removeItem("newEmail");
+          sessionStorage.removeItem("tempSession");
+          return;
+        }
+
+        // Auto-proceed with email change verification using the current user's authenticated session
         setProcessing(true);
         setStatusMsg("Verifying email and updating your account...");
         setStatusType("info");
@@ -123,12 +133,11 @@ export default function ChangeEmailPage() {
         const res = await fetch("/api/profile/change-email", {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${idToken}`,
+            Authorization: `Bearer ${currentAuthToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ 
+          body: JSON.stringify({
             new_email: stored,
-            original_email: originalEmail 
           }),
         });
 
@@ -150,9 +159,12 @@ export default function ChangeEmailPage() {
         }
 
         // Success! Email updated in Supabase
-        // NOW save the session to localStorage
+        // Save the refreshed session returned by the server
         if (typeof window !== "undefined") {
-          localStorage.setItem("session", tempSessionStr);
+          localStorage.setItem(
+            "session",
+            json.session ? JSON.stringify(json.session) : tempSessionStr
+          );
         }
         
         setStatusMsg("✓ Email updated successfully! Redirecting to profile...");

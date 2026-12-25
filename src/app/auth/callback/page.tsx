@@ -120,17 +120,20 @@ function CallbackContent() {
                 setIsRecovery(true);
                 router.replace(`/auth/reset-password${window.location.hash}`);
               }
-            } else if (session?.user?.email) {
-              await completeMagicLogin(session.user.email, session.user.user_metadata?.username);
+            } else if (session?.access_token && session?.user?.email) {
+              await completeMagicLogin(
+                session.access_token,
+                session.user.user_metadata?.username
+              );
               authSub.subscription.unsubscribe();
             }
           });
           return;
         }
 
-        const userEmail = sessionData.session.user.email;
+        const accessToken = sessionData.session.access_token;
         const metaUsername = sessionData.session.user.user_metadata?.username;
-        await completeMagicLogin(userEmail, metaUsername);
+        await completeMagicLogin(accessToken, metaUsername);
       } catch (err: unknown) {
         if (isMounted) {
           setStatus("error");
@@ -139,12 +142,15 @@ function CallbackContent() {
       }
     }
 
-    async function completeMagicLogin(email: string, username?: string) {
+    async function completeMagicLogin(supabaseAccessToken: string, username?: string) {
       try {
         const res = await fetch("/api/auth/magic-login", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, username }),
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${supabaseAccessToken}`,
+          },
+          body: JSON.stringify({ username }),
         });
         const json = await res.json();
 

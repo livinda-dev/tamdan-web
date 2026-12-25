@@ -1,21 +1,30 @@
 // src/app/api/auth/magic-login/route.ts
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { isValidEmailFormat, createJwtToken } from "@/lib/auth";
+import {
+  isValidEmailFormat,
+  createJwtToken,
+  buildSessionCookieHeader,
+} from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const authHeader =
+      req.headers.get("Authorization") || req.headers.get("authorization");
+    const supabaseAccessToken = authHeader?.startsWith("Bearer ")
+      ? authHeader.slice("Bearer ".length).trim()
+      : "";
 
-    if (!email || !isValidEmailFormat(email)) {
+    if (!supabaseAccessToken) {
       return Response.json(
-        { ok: false, error: "A valid email address is required." },
-        { status: 400 }
+        { ok: false, error: "Missing verified authentication token." },
+        { status: 401 }
       );
     }
+
+    const body = await req.json().catch(() => ({}));
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
     const supabaseKey =
@@ -37,10 +46,25 @@ export async function POST(req: NextRequest) {
       auth: { persistSession: false },
     });
 
-    // 1. Fetch user by email from users table
+    // Cryptographically verify the Supabase Auth access token server-side
+    const {
+      data: { user: authUser },
+      error: authErr,
+    } = await supabase.auth.getUser(supabaseAccessToken);
+
+    if (authErr || !authUser?.email || !isValidEmailFormat(authUser.email)) {
+      return Response.json(
+        { ok: false, error: "Invalid or expired magic link session." },
+        { status: 401 }
+      );
+    }
+
+    const email = authUser.email.trim().toLowerCase();
+
+    // 1. Fetch user by verified email from users table
     const { data: existingUser, error: userErr } = await supabase
       .from("users")
-      .select("*")
+      .select("id, username, email, phone_number, chat_id, is_verified")
       .eq("email", email)
       .maybeSingle();
 
@@ -56,19 +80,24 @@ export async function POST(req: NextRequest) {
 
     // 2. If user doesn't exist in users table yet, create them automatically
     if (!user) {
+      const metaUsername =
+        typeof authUser.user_metadata?.username === "string"
+          ? authUser.user_metadata.username.trim()
+          : "";
+      const bodyUsername =
+        typeof body?.username === "string" ? body.username.trim() : "";
       const derivedUsername =
-        typeof body?.username === "string" && body.username.trim()
-          ? body.username.trim()
-          : email.split("@")[0];
+        metaUsername || bodyUsername || email.split("@")[0];
 
       const { data: newUser, error: insertErr } = await supabase
         .from("users")
         .insert({
           email,
           username: derivedUsername,
+          is_verified: Boolean(authUser.email_confirmed_at),
           created_at: new Date().toISOString(),
         })
-        .select()
+        .select("id, username, email, phone_number, chat_id, is_verified")
         .maybeSingle();
 
       if (insertErr) {
@@ -79,8 +108,8 @@ export async function POST(req: NextRequest) {
         );
       }
       user = newUser;
-    } else {
-      // Mark existing user as verified when they click the confirmation / magic link
+    } else if (authUser.email_confirmed_at && !user.is_verified) {
+      // Mark existing user as verified only when Supabase confirms email verification
       await supabase
         .from("users")
         .update({ is_verified: true })
@@ -88,7 +117,7 @@ export async function POST(req: NextRequest) {
     }
 
     const username = user?.username || email.split("@")[0];
-    const userId = user?.id || email;
+    const userId = user?.id || authUser.id;
     const now = Math.floor(Date.now() / 1000);
     const token = createJwtToken({
       sub: userId,
@@ -106,17 +135,24 @@ export async function POST(req: NextRequest) {
       expires_in: 2592000,
     };
 
-    return Response.json({
-      ok: true,
-      session: sessionObj,
-      user: {
-        id: userId,
-        username,
-        email,
-        phone_number: user?.phone_number || null,
-        chat_id: user?.chat_id || null,
+    return Response.json(
+      {
+        ok: true,
+        session: sessionObj,
+        user: {
+          id: userId,
+          username,
+          email,
+          phone_number: user?.phone_number || null,
+          chat_id: user?.chat_id || null,
+        },
       },
-    });
+      {
+        headers: {
+          "Set-Cookie": buildSessionCookieHeader(token),
+        },
+      }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Magic login failed.";
     return Response.json({ ok: false, error: msg }, { status: 500 });

@@ -1,9 +1,18 @@
 // src/lib/telegram.ts
 
-export const TELEGRAM_BOT_TOKEN =
-  process.env.TELEGRAM_BOT_TOKEN || "9143623235:AAHG-tXzwP-rQnYxBo02mTIntIBtx9ltIlM";
+export const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 
-export const TELEGRAM_API_URL = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}`;
+export const TELEGRAM_API_URL = TELEGRAM_BOT_TOKEN
+  ? `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}`
+  : "";
+
+export function escapeTelegramHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 export const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL || "https://tamdan.online";
@@ -92,6 +101,10 @@ export async function sendTelegramMessage(
   text: string,
   options: SendMessageOptions = { parse_mode: "HTML", disable_web_page_preview: false }
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
+  if (!TELEGRAM_API_URL) {
+    return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
+  }
+
   try {
     const res = await fetch(`${TELEGRAM_API_URL}/sendMessage`, {
       method: "POST",

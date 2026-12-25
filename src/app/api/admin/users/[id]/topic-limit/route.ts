@@ -4,7 +4,7 @@
 
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { withAuth, JwtClaims } from "@/lib/middleware";
+import { withAuth, isActiveAdmin, JwtClaims } from "@/lib/middleware";
 
 export const runtime = "nodejs";
 
@@ -44,18 +44,9 @@ async function handlePatch(
       );
     }
 
-    // Verify requesting user is admin
-    const { data: adminUser, error: adminErr } = await supabase
-      .from("users")
-      .select("is_admin")
-      .eq("email", claims.email)
-      .maybeSingle();
-
-    if (adminErr) {
-      return Response.json({ ok: false, error: adminErr.message }, { status: 502 });
-    }
-
-    if (!adminUser?.is_admin) {
+    // Verify requesting user is an active admin in public.admin
+    const adminOk = await isActiveAdmin(supabase, claims.email);
+    if (!adminOk) {
       return Response.json(
         { ok: false, error: "Forbidden: admin access required" },
         { status: 403 }

@@ -6,6 +6,8 @@ import {
   splitIntoChunks,
   sendTelegramMessage,
 } from "@/lib/telegram";
+import { timingSafeStringEqual } from "@/lib/auth";
+import { verifyRequestAuth, isActiveAdmin } from "@/lib/middleware";
 
 export const runtime = "nodejs";
 
@@ -28,8 +30,39 @@ function getSupabase() {
   });
 }
 
+async function isAuthorizedRequest(req: NextRequest): Promise<boolean> {
+  // 1. Dedicated server-to-server secret header (e.g. for n8n / backend workers)
+  const internalSecret = process.env.TELEGRAM_INTERNAL_SECRET;
+  const headerSecret =
+    req.headers.get("x-telegram-api-secret") ||
+    (req.headers.get("authorization")?.startsWith("Bearer ")
+      ? req.headers.get("authorization")!.slice("Bearer ".length).trim()
+      : "");
+
+  if (internalSecret && headerSecret && timingSafeStringEqual(headerSecret, internalSecret)) {
+    return true;
+  }
+
+  // 2. Authenticated active admin JWT
+  const claims = verifyRequestAuth(req);
+  if (claims?.email) {
+    const supabase = getSupabase();
+    return isActiveAdmin(supabase, claims.email);
+  }
+
+  return false;
+}
+
 export async function POST(req: NextRequest) {
   try {
+    const authorized = await isAuthorizedRequest(req);
+    if (!authorized) {
+      return Response.json(
+        { ok: false, error: "Unauthorized: admin or server secret required" },
+        { status: 401 }
+      );
+    }
+
     const body = await req.json().catch(() => null);
     if (!body) {
       return Response.json({ ok: false, error: "Missing JSON request body" }, { status: 400 });
@@ -53,7 +86,10 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (userErr) {
-        return Response.json({ ok: false, error: `Database error: ${userErr.message}` }, { status: 500 });
+        return Response.json(
+          { ok: false, error: `Database error: ${userErr.message}` },
+          { status: 500 }
+        );
       }
 
       if (!user) {

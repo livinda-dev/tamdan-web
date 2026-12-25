@@ -5,6 +5,9 @@ import { withAuth, JwtClaims } from "@/lib/middleware";
 
 export const runtime = "nodejs";
 
+const SAFE_USER_FIELDS =
+  "id, username, email, secondary_email, phone_number, chat_id, topic_limit, is_verified, created_at";
+
 function getSupabase() {
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -33,7 +36,7 @@ async function handleGet(_req: NextRequest, claims: JwtClaims): Promise<Response
 
     const { data: user, error: userErr } = await supabase
       .from("users")
-      .select("*")
+      .select(SAFE_USER_FIELDS)
       .eq("email", claims.email)
       .maybeSingle();
 
@@ -58,22 +61,38 @@ async function handlePatch(req: NextRequest, claims: JwtClaims): Promise<Respons
       return Response.json({ ok: false, error: "Email not present in token" }, { status: 400 });
     }
 
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return Response.json({ ok: false, error: "Invalid request body" }, { status: 400 });
+    }
+
+    // Reject direct chat_id manipulation — Telegram linking must go through verified token flow
+    if ("chat_id" in body) {
+      return Response.json(
+        {
+          ok: false,
+          error:
+            "Direct chat_id updates are not permitted. Use the verified Telegram connection flow to link, or pass unlink_telegram: true to unlink.",
+        },
+        { status: 400 }
+      );
+    }
+
     const username =
-      typeof body?.username === "string" ? body.username.trim() : undefined;
+      typeof body.username === "string" ? body.username.trim() : undefined;
     const secondaryEmail =
-      typeof body?.secondary_email === "string"
-        ? body.secondary_email.trim()
+      typeof body.secondary_email === "string"
+        ? body.secondary_email.trim().toLowerCase()
         : undefined;
-    const chatId = body?.chat_id;
     const phoneNumber =
-      typeof body?.phone_number === "string" ? body.phone_number.trim() : undefined;
+      typeof body.phone_number === "string" ? body.phone_number.trim() : undefined;
+    const unlinkTelegram = body.unlink_telegram === true;
 
     if (
       username === undefined &&
       secondaryEmail === undefined &&
-      chatId === undefined &&
-      phoneNumber === undefined
+      phoneNumber === undefined &&
+      !unlinkTelegram
     ) {
       return Response.json({ ok: false, error: "Missing fields to update" }, { status: 400 });
     }
@@ -143,14 +162,14 @@ async function handlePatch(req: NextRequest, claims: JwtClaims): Promise<Respons
     const updates: Record<string, unknown> = {};
     if (username !== undefined) updates.username = username;
     if (secondaryEmail !== undefined) updates.secondary_email = secondaryEmail;
-    if (chatId !== undefined) updates.chat_id = chatId;
     if (phoneNumber !== undefined) updates.phone_number = phoneNumber || null;
+    if (unlinkTelegram) updates.chat_id = null;
 
     const { data, error } = await supabase
       .from("users")
       .update(updates)
       .eq("email", claims.email)
-      .select()
+      .select(SAFE_USER_FIELDS)
       .maybeSingle();
 
     if (error) {

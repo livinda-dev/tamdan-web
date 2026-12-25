@@ -1,6 +1,13 @@
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { isValidEmailFormat, hashPassword, verifyPassword, createJwtToken } from "@/lib/auth";
+import {
+  isValidEmailFormat,
+  hashPassword,
+  verifyPassword,
+  isLegacyPasswordHash,
+  createJwtToken,
+  buildSessionCookieHeader,
+} from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -92,6 +99,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Transparently upgrade legacy password hashes to salted PBKDF2-SHA512 (210k iterations)
+    if (isLegacyPasswordHash(user.password)) {
+      const upgradedHash = hashPassword(password);
+      await supabase
+        .from("users")
+        .update({ password: upgradedHash })
+        .eq("id", user.id);
+    }
+
     // 4. Verify email confirmation status
     if (user.is_verified === false) {
       return Response.json(
@@ -124,15 +140,22 @@ export async function POST(req: NextRequest) {
       expires_in: 2592000,
     };
 
-    return Response.json({
-      ok: true,
-      session: sessionObj,
-      user: {
-        id: userId,
-        username,
-        email,
+    return Response.json(
+      {
+        ok: true,
+        session: sessionObj,
+        user: {
+          id: userId,
+          username,
+          email,
+        },
       },
-    });
+      {
+        headers: {
+          "Set-Cookie": buildSessionCookieHeader(token),
+        },
+      }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "An error occurred during login.";
     return Response.json({ ok: false, error: msg }, { status: 500 });

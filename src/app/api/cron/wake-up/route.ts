@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { timingSafeStringEqual } from "@/lib/auth";
 
+export const runtime = "nodejs";
 export const maxDuration = 60; // Max allowed execution time (seconds)
 export const dynamic = "force-dynamic";
 
@@ -9,9 +11,10 @@ const TARGET_URLS = [
 ];
 
 export async function GET(request: Request) {
-  // Optional verification for Vercel Cron or secret authorization
-  const authHeader = request.headers.get("authorization");
-  if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  // Fail closed: require CRON_SECRET to be configured and matched in constant time
+  const cronSecret = process.env.CRON_SECRET;
+  const authHeader = request.headers.get("authorization") || "";
+  if (!cronSecret || !timingSafeStringEqual(authHeader, `Bearer ${cronSecret}`)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

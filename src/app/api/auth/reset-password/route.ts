@@ -1,26 +1,39 @@
 // src/app/api/auth/reset-password/route.ts
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { isValidEmailFormat, hashPassword, createJwtToken } from "@/lib/auth";
+import {
+  isValidEmailFormat,
+  hashPassword,
+  createJwtToken,
+  buildSessionCookieHeader,
+} from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
-    const password = typeof body?.password === "string" ? body.password : "";
+    const authHeader =
+      req.headers.get("Authorization") || req.headers.get("authorization");
+    const supabaseAccessToken = authHeader?.startsWith("Bearer ")
+      ? authHeader.slice("Bearer ".length).trim()
+      : "";
 
-    if (!email || !isValidEmailFormat(email)) {
+    if (!supabaseAccessToken) {
       return Response.json(
-        { ok: false, error: "A valid email address is required." },
-        { status: 400 }
+        {
+          ok: false,
+          error: "A verified password recovery session is required.",
+        },
+        { status: 401 }
       );
     }
 
-    if (!password || password.length < 6) {
+    const body = await req.json().catch(() => null);
+    const password = typeof body?.password === "string" ? body.password : "";
+
+    if (!password || password.length < 8) {
       return Response.json(
-        { ok: false, error: "Password must be at least 6 characters long." },
+        { ok: false, error: "Password must be at least 8 characters long." },
         { status: 400 }
       );
     }
@@ -45,14 +58,31 @@ export async function POST(req: NextRequest) {
       auth: { persistSession: false },
     });
 
+    // Verify the Supabase Auth recovery access token server-side
+    const {
+      data: { user: authUser },
+      error: authErr,
+    } = await supabase.auth.getUser(supabaseAccessToken);
+
+    if (authErr || !authUser?.email || !isValidEmailFormat(authUser.email)) {
+      return Response.json(
+        {
+          ok: false,
+          error: "Invalid or expired recovery session. Please request a new reset link.",
+        },
+        { status: 401 }
+      );
+    }
+
+    const email = authUser.email.trim().toLowerCase();
     const hashedPassword = hashPassword(password);
 
-    // 1. Update password in the custom users table
+    // 1. Update password in the custom users table for the verified user ONLY
     const { data: updatedUser, error: updateErr } = await supabase
       .from("users")
       .update({ password: hashedPassword })
       .eq("email", email)
-      .select()
+      .select("id, username, email, phone_number, chat_id")
       .maybeSingle();
 
     if (updateErr) {
@@ -63,26 +93,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Also try updating in Supabase Auth if secret/service role key is configured
+    // 2. Sync password to Supabase Auth for this verified user ID if secret/service role key is configured
     if (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY) {
       try {
-        const { data: authUsers } = await supabase.auth.admin.listUsers();
-        const authUser = authUsers?.users?.find(
-          (u) => u.email?.toLowerCase() === email
-        );
-        if (authUser) {
-          await supabase.auth.admin.updateUserById(authUser.id, {
-            password,
-          });
-        }
-      } catch (authErr) {
-        console.warn("[ResetPassword] Supabase auth sync warning:", authErr);
+        await supabase.auth.admin.updateUserById(authUser.id, { password });
+      } catch (syncErr) {
+        console.warn("[ResetPassword] Supabase auth sync warning:", syncErr);
       }
     }
 
-    // 3. Generate Tamdan session token so user is automatically signed in
+    // 3. Issue a signed Tamdan session JWT and HttpOnly cookie
     const username = updatedUser?.username || email.split("@")[0];
-    const userId = updatedUser?.id || email;
+    const userId = updatedUser?.id || authUser.id;
     const now = Math.floor(Date.now() / 1000);
     const token = createJwtToken({
       sub: userId,
@@ -100,18 +122,25 @@ export async function POST(req: NextRequest) {
       expires_in: 2592000,
     };
 
-    return Response.json({
-      ok: true,
-      message: "Password has been successfully updated.",
-      session: sessionObj,
-      user: {
-        id: userId,
-        username,
-        email,
-        phone_number: updatedUser?.phone_number || null,
-        chat_id: updatedUser?.chat_id || null,
+    return Response.json(
+      {
+        ok: true,
+        message: "Password has been successfully updated.",
+        session: sessionObj,
+        user: {
+          id: userId,
+          username,
+          email,
+          phone_number: updatedUser?.phone_number || null,
+          chat_id: updatedUser?.chat_id || null,
+        },
       },
-    });
+      {
+        headers: {
+          "Set-Cookie": buildSessionCookieHeader(token),
+        },
+      }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Failed to reset password.";
     return Response.json({ ok: false, error: msg }, { status: 500 });
